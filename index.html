@@ -52,9 +52,9 @@ h1{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:4px 0}
 .chip.sel{background:var(--pink);color:#fff}
 #cam{position:relative;width:100%;aspect-ratio:4/3;border-radius:var(--r);overflow:hidden;background:#111;box-shadow:0 10px 30px rgba(0,0,0,.15)}
 #cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-#guide{position:absolute;left:6%;right:6%;top:50%;height:24%;transform:translateY(-50%);border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);transition:border-color .2s}
+#guide{position:absolute;left:5%;right:5%;top:50%;height:34%;transform:translateY(-50%);border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);transition:border-color .2s}
 #guide.hit{border-color:var(--ok)}
-.hint{position:absolute;left:0;right:0;bottom:12px;text-align:center;color:#fff;font-size:13px;opacity:.9}
+.hint{position:absolute;left:12px;right:12px;bottom:12px;text-align:center;color:#fff;font-size:13px;opacity:.95;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .torch{position:absolute;top:12px;right:12px;width:42px;height:42px;border-radius:50%;border:0;display:grid;place-items:center;background:rgba(255,255,255,.25);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#fff;cursor:pointer}
 .torch.on{background:#fff;color:var(--pink)}
 .msg{min-height:22px;text-align:center;font-size:14px;margin:12px 0 4px;color:var(--muted)}
@@ -126,7 +126,7 @@ h1{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:4px 0}
     <div id="cam">
       <video id="video" playsinline muted autoplay></video>
       <div id="guide"></div>
-      <div class="hint">Alinea los 15 dígitos dentro del recuadro</div>
+      <div class="hint" id="hint">Coloca los 15 dígitos dentro del recuadro</div>
       <button id="torch" class="torch" hidden onclick="toggleTorch()" aria-label="Linterna"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></button>
     </div>
     <canvas id="cv" hidden></canvas>
@@ -255,7 +255,8 @@ $('sPin').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 
 /* ---------- Lector de los 15 dígitos (OCR) ---------- */
 const OCR_DIR = new URL('tesseract/', location.href).href;
-let stream = null, ocrReady = null, loopId = 0, lastRead = '', torchOn = false;
+let stream = null, ocrReady = null, loopId = 0, votes = [], torchOn = false;
+const PSM_CYCLE = ['6', '11'];   // bloque y texto disperso: toleran otras líneas (monto, logo) cerca del número
 
 function getOcr(){
   if (!ocrReady) {
@@ -263,7 +264,7 @@ function getOcr(){
       const w = await Tesseract.createWorker('eng', 1, {
         workerPath: OCR_DIR + 'worker.min.js', corePath: OCR_DIR, langPath: OCR_DIR + 'lang', gzip: true
       });
-      await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '7' });
+      await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '6' });
       return w;
     })().catch(e => { ocrReady = null; throw e; });
   }
@@ -282,6 +283,7 @@ function find15(text){
   }
   return '';
 }
+function withTimeout(p, ms, msg){ return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]); }
 
 // Escala de grises + contraste; invierte si el texto es claro sobre fondo oscuro.
 function prep(x, w, h){
@@ -323,22 +325,26 @@ function grabStrip(){
 
 async function ocrLoop(id){
   const w = await getOcr();
+  let n = 0;
   while (id === loopId && live) {
     const c = grabStrip();
     if (c) {
       try {
+        await w.setParameters({ tessedit_pageseg_mode: PSM_CYCLE[n++ % PSM_CYCLE.length] });
         const { data } = await w.recognize(c);
         if (id !== loopId || !live) return;
+        const seen = data.text.replace(/\s+/g, ' ').trim();
+        $('hint').textContent = seen ? 'Leyendo: ' + seen : 'Coloca los 15 dígitos dentro del recuadro';
         const code = find15(data.text);
         if (code) {
           $('guide').classList.add('hit');
-          if (code === lastRead) return onDecoded(code);   // dos lecturas iguales = confirmado
-          lastRead = code;
-          setMsg('Leyendo ' + fmtCode(code) + '… mantén quieta la cámara');
+          votes.push(code); if (votes.length > 6) votes.shift();
+          if (votes.filter(v => v === code).length >= 2) return onDecoded(code);   // 2 lecturas iguales = confirmado
+          setMsg('Encontrado ' + fmtCode(code) + '… mantén quieta la cámara');
         } else $('guide').classList.remove('hit');
       } catch (e) {}
     }
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise(r => setTimeout(r, 80));
   }
 }
 
@@ -353,7 +359,8 @@ function stopScan(){
 }
 async function startScan(){
   if (live || !$('scan').classList.contains('on')) return;
-  const id = ++loopId; lastRead = '';
+  const id = ++loopId; votes = [];
+  $('hint').textContent = 'Coloca los 15 dígitos dentro del recuadro';
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false,
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
@@ -369,11 +376,14 @@ async function startScan(){
   const track = stream.getVideoTracks()[0];
   try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   const caps = track.getCapabilities ? track.getCapabilities() : {};
+  // Un poco de zoom permite alejar el celular y que enfoque bien (donde el equipo lo soporta).
+  if (caps.zoom && caps.zoom.max >= 1.5) { try { await track.applyConstraints({ advanced: [{ zoom: Math.min(caps.zoom.max, 2) }] }); } catch (e) {} }
   $('torch').hidden = !caps.torch;
   setMsg('Preparando lector…');
-  try { await getOcr(); } catch (e) { setMsg('No se pudo cargar el lector. Revisa tu conexión.', true); return; }
+  try { await withTimeout(getOcr(), 30000, 'timeout'); }
+  catch (e) { setMsg('No se pudo cargar el lector de números. Revisa la conexión o que la carpeta "tesseract" esté subida.', true); return; }
   if (id !== loopId || !live) return;
-  setMsg('Apunta a los 15 dígitos dentro del recuadro');
+  setMsg('A unos 15 cm, con buena luz y sin reflejos');
   ocrLoop(id);
 }
 async function toggleTorch(){
@@ -419,7 +429,6 @@ $('photo').addEventListener('change', async e => {
     prep(x, c.width, c.height);
     await w.setParameters({ tessedit_pageseg_mode: '11' });
     const { data } = await w.recognize(c);
-    await w.setParameters({ tessedit_pageseg_mode: '7' });
     loading(false);
     const code = find15(data.text) || find15(data.text.replace(/\n/g, ' '));
     if (code) onDecoded(code);
