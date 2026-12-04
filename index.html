@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<script src="tesseract/tesseract.min.js"></script>
+<script src="tesseract/tesseract.min.js" onerror="void 0"></script>
 <style>
 :root{--pink:#E5487F;--pink2:#F47BA6;--pinkL:#FDEBF2;--text:#1D1D1F;--muted:#8E8E93;--line:rgba(60,60,67,.14);--ok:#34C759;--err:#FF3B30;--r:20px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -260,13 +260,40 @@ let stream = null, ocrReady = null, loopId = 0, votes = [], torchOn = false, KNO
 async function loadKnown(){ try { const l = await api('listarCodigos'); if (Array.isArray(l)) KNOWN = new Set(l); } catch (e) {} }
 const PSM_CYCLE = ['6', '11'];   // bloque y texto disperso: toleran otras líneas (monto, logo) cerca del número
 
+// Si la carpeta "tesseract" no está en GitHub, el lector se descarga de internet (jsDelivr).
+const OCR_CDN = {
+  lib:    'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
+  worker: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+  core:   'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+  lang:   'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
+};
+function loadScript(src){
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('script')); document.head.appendChild(s); });
+}
+async function localOcrOk(){
+  try {
+    const files = ['worker.min.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js', 'lang/eng.traineddata.gz'];
+    const r = await Promise.all(files.map(f => fetch(OCR_DIR + f, { method: 'HEAD', cache: 'no-store' })));
+    return r.every(x => x.ok);
+  } catch (e) { return false; }
+}
+function ocrProgress(m){
+  if (!$('scan').classList.contains('on') || typeof m.progress !== 'number' || m.progress >= 1) return;
+  if (/loading/.test(m.status || '')) setMsg('Descargando lector de números… ' + Math.round(m.progress * 100) + '%');
+}
 function getOcr(){
   if (!ocrReady) {
     ocrReady = (async () => {
-      const w = await Tesseract.createWorker('eng', 1, {
-        workerPath: OCR_DIR + 'worker.min.js', corePath: OCR_DIR, langPath: OCR_DIR + 'lang', gzip: true
-      });
+      const local = typeof Tesseract !== 'undefined' && await localOcrOk();
+      if (typeof Tesseract === 'undefined') await loadScript(OCR_CDN.lib);
+      const opts = local
+        ? { workerPath: OCR_DIR + 'worker.min.js', corePath: OCR_DIR, langPath: OCR_DIR + 'lang' }
+        : { workerPath: OCR_CDN.worker, corePath: OCR_CDN.core, langPath: OCR_CDN.lang };
+      opts.gzip = true;
+      opts.logger = ocrProgress;
+      const w = await Tesseract.createWorker('eng', 1, opts);
       await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '6' });
+      window.__ocrSource = local ? 'local' : 'cdn';
       return w;
     })().catch(e => { ocrReady = null; throw e; });
   }
@@ -409,8 +436,8 @@ async function startScan(){
   if (caps.zoom && caps.zoom.max >= 1.5) { try { await track.applyConstraints({ advanced: [{ zoom: Math.min(caps.zoom.max, 2) }] }); } catch (e) {} }
   $('torch').hidden = !caps.torch;
   setMsg('Preparando lector…');
-  try { await withTimeout(getOcr(), 30000, 'timeout'); }
-  catch (e) { setMsg('No se pudo cargar el lector de números. Revisa la conexión o que la carpeta "tesseract" esté subida.', true); return; }
+  try { await withTimeout(getOcr(), 180000, 'timeout'); }
+  catch (e) { setMsg('No se pudo descargar el lector de números. Revisa tu conexión a internet y vuelve a intentar.', true); return; }
   if (id !== loopId || !live) return;
   setMsg('A unos 15 cm, con buena luz y sin reflejos');
   ocrLoop(id);
