@@ -255,7 +255,9 @@ $('sPin').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 
 /* ---------- Lector de los 15 dígitos (OCR) ---------- */
 const OCR_DIR = new URL('tesseract/', location.href).href;
-let stream = null, ocrReady = null, loopId = 0, votes = [], torchOn = false;
+let stream = null, ocrReady = null, loopId = 0, votes = [], torchOn = false, KNOWN = new Set();
+// Lista de códigos válidos del Sheet: permite reconocer el código aunque se pegue a otros números (N°, bordes).
+async function loadKnown(){ try { const l = await api('listarCodigos'); if (Array.isArray(l)) KNOWN = new Set(l); } catch (e) {} }
 const PSM_CYCLE = ['6', '11'];   // bloque y texto disperso: toleran otras líneas (monto, logo) cerca del número
 
 function getOcr(){
@@ -283,6 +285,23 @@ function find15(text){
   }
   return '';
 }
+function pickCode(data, h){
+  const lines = (data.lines && data.lines.length) ? data.lines : [{ text: data.text, bbox: { y0: 0, y1: h } }];
+  const cands = [];
+  for (const ln of lines) {
+    const dist = Math.abs((ln.bbox.y0 + ln.bbox.y1) / 2 - h / 2);
+    const digits = ln.text.replace(/\D/g, '');
+    let code = '', known = false;
+    if (KNOWN.size) for (let i = 0; i + 15 <= digits.length; i++) {
+      const s = digits.substr(i, 15);
+      if (KNOWN.has(s)) { code = s; known = true; break; }
+    }
+    if (!code) code = find15(ln.text);
+    if (code) cands.push({ code: code, known: known, dist: dist });
+  }
+  cands.sort((a, b) => (b.known - a.known) || (a.dist - b.dist));
+  return cands.length ? cands[0].code : '';
+}
 function withTimeout(p, ms, msg){ return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]); }
 
 // Escala de grises + contraste; invierte si el texto es claro sobre fondo oscuro.
@@ -302,6 +321,16 @@ function prep(x, w, h){
     let v = (g[i] - min) * 255 / range;
     if (inv) v = 255 - v;
     d[p] = d[p+1] = d[p+2] = v;
+  }
+  // Borra líneas largas (bordes de celdas, cantos de la tarjeta) para que no se lean como "1".
+  const dk = i => d[i * 4] < 140;
+  for (let xx = 0; xx < w; xx++) {
+    let c = 0; for (let yy = 0; yy < h; yy++) if (dk(yy * w + xx)) c++;
+    if (c > h * 0.7) for (let yy = 0; yy < h; yy++) { const p = (yy * w + xx) * 4; d[p] = d[p+1] = d[p+2] = 255; }
+  }
+  for (let yy = 0; yy < h; yy++) {
+    let c = 0; for (let xx = 0; xx < w; xx++) if (dk(yy * w + xx)) c++;
+    if (c > w * 0.7) for (let xx = 0; xx < w; xx++) { const p = (yy * w + xx) * 4; d[p] = d[p+1] = d[p+2] = 255; }
   }
   x.putImageData(im, 0, 0);
 }
@@ -335,7 +364,7 @@ async function ocrLoop(id){
         if (id !== loopId || !live) return;
         const seen = data.text.replace(/\s+/g, ' ').trim();
         $('hint').textContent = seen ? 'Leyendo: ' + seen : 'Coloca los 15 dígitos dentro del recuadro';
-        const code = find15(data.text);
+        const code = pickCode(data, c.height);
         if (code) {
           $('guide').classList.add('hit');
           votes.push(code); if (votes.length > 6) votes.shift();
@@ -399,6 +428,7 @@ async function openScan(title, lead, handler){
   $('scanTitle').textContent = title; $('scanLead').textContent = lead;
   $('manualCode').value = ''; setMsg('');
   onCode = handler; busy = false;
+  loadKnown();
   startScan();
 }
 function retry(msg){ setMsg(msg, true); toast(msg, true); busy = false; if (camOk) startScan(); }
@@ -430,7 +460,7 @@ $('photo').addEventListener('change', async e => {
     await w.setParameters({ tessedit_pageseg_mode: '11' });
     const { data } = await w.recognize(c);
     loading(false);
-    const code = find15(data.text) || find15(data.text.replace(/\n/g, ' '));
+    const code = pickCode(data, c.height) || find15(data.text.replace(/\n/g, ' '));
     if (code) onDecoded(code);
     else { setMsg('No se encontraron los 15 dígitos en la foto. Acércate y usa buena luz.', true); if (camOk) startScan(); }
   } catch (_) {
