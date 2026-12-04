@@ -1,5 +1,5 @@
-const CACHE = 'giftcards-v1';
-const ASSETS = ['./', './index.html', './manifest.webmanifest', './html5-qrcode.min.js',
+const CACHE = 'giftcards-v2';
+const ASSETS = ['./', './index.html', './manifest.webmanifest', './tesseract/tesseract.min.js', './tesseract/worker.min.js',
                 './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
